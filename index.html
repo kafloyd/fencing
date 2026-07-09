@@ -1,0 +1,429 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="UTF-8" />
+<meta name="viewport" content="width=device-width, initial-scale=1.0" />
+<title>Poule Sheet — Fencing Pool Manager</title>
+<script src="https://cdnjs.cloudflare.com/ajax/libs/react/18.2.0/umd/react.production.min.js"></script>
+<script src="https://cdnjs.cloudflare.com/ajax/libs/react-dom/18.2.0/umd/react-dom.production.min.js"></script>
+<script src="https://cdnjs.cloudflare.com/ajax/libs/babel-standalone/7.23.5/babel.min.js"></script>
+<script src="https://cdn.tailwindcss.com"></script>
+<style>
+  body { font-family: ui-sans-serif, system-ui, sans-serif; }
+  .font-mono-num { font-family: ui-monospace, "SF Mono", "Cascadia Code", monospace; }
+</style>
+</head>
+<body class="bg-stone-100">
+<div id="root"></div>
+
+<script type="text/babel" data-presets="react">
+const { useState, useEffect, useMemo, useCallback } = React;
+
+// ---------- Round-robin schedule generator (circle method) ----------
+function generateSchedule(fencers) {
+  const list = fencers.map((f) => f);
+  if (list.length % 2 !== 0) list.push(null);
+  const n = list.length;
+  const half = n / 2;
+  let arr = [...list];
+  const matches = [];
+  let mid = 0;
+  for (let r = 0; r < n - 1; r++) {
+    for (let i = 0; i < half; i++) {
+      const a = arr[i];
+      const b = arr[n - 1 - i];
+      if (a && b) matches.push({ id: `m${mid++}`, round: r + 1, aId: a.id, bId: b.id, scoreA: "", scoreB: "" });
+    }
+    const fixed = arr[0];
+    const rest = arr.slice(1);
+    rest.unshift(rest.pop());
+    arr = [fixed, ...rest];
+  }
+  return matches;
+}
+
+function parseNames(text) {
+  return text.split("\n").map((s) => s.trim()).filter(Boolean)
+    .map((name, i) => ({ id: `f${i}_${Date.now()}_${Math.floor(Math.random() * 1000)}`, name }));
+}
+
+function initials(name) {
+  const parts = name.trim().split(/\s+/);
+  if (parts.length === 1) return parts[0].slice(0, 2).toUpperCase();
+  return (parts[0][0] + parts[parts.length - 1][0]).toUpperCase();
+}
+
+// ---------- Persistence (browser localStorage) ----------
+const STORE_KEY = "poule-sheet-current";
+function saveState(state) {
+  try { localStorage.setItem(STORE_KEY, JSON.stringify(state)); } catch (e) {}
+}
+function loadState() {
+  try { const v = localStorage.getItem(STORE_KEY); return v ? JSON.parse(v) : null; } catch (e) { return null; }
+}
+function clearState() {
+  try { localStorage.removeItem(STORE_KEY); } catch (e) {}
+}
+
+// ---------- tiny inline icon set (no external icon deps) ----------
+const Icon = {
+  Swords: (p) => <span {...p}>⚔</span>,
+  Trophy: (p) => <span {...p}>🏆</span>,
+  Back: (p) => <span {...p}>←</span>,
+  Info: (p) => <span {...p}>ℹ</span>,
+  Save: (p) => <span {...p}>●</span>,
+  Check: (p) => <span {...p}>✓</span>,
+};
+
+function App() {
+  const [stage, setStage] = useState("setup");
+  const [poolName, setPoolName] = useState("");
+  const [targetScore, setTargetScore] = useState(5);
+  const [namesText, setNamesText] = useState("");
+  const [fencers, setFencers] = useState([]);
+  const [matches, setMatches] = useState([]);
+  const [tab, setTab] = useState("sheet");
+  const [resumeAvailable, setResumeAvailable] = useState(null);
+  const [savedNote, setSavedNote] = useState("");
+
+  useEffect(() => {
+    const saved = loadState();
+    if (saved && saved.fencers && saved.fencers.length >= 3) setResumeAvailable(saved);
+  }, []);
+
+  useEffect(() => {
+    if (stage === "pool" && fencers.length >= 3) {
+      saveState({ poolName, targetScore, fencers, matches });
+      setSavedNote("Saved");
+      const t = setTimeout(() => setSavedNote(""), 1200);
+      return () => clearTimeout(t);
+    }
+  }, [matches, fencers, poolName, targetScore, stage]);
+
+  const parsedPreview = useMemo(() => parseNames(namesText), [namesText]);
+  const previewCount = parsedPreview.length;
+  const previewBouts = previewCount >= 2 ? (previewCount * (previewCount - 1)) / 2 : 0;
+  const previewRounds = previewCount >= 2 ? (previewCount % 2 === 0 ? previewCount - 1 : previewCount) : 0;
+
+  function handleGenerate() {
+    const list = parseNames(namesText);
+    if (list.length < 3) return;
+    setFencers(list);
+    setMatches(generateSchedule(list));
+    setTab("sheet");
+    setStage("pool");
+  }
+  function handleResume() {
+    setPoolName(resumeAvailable.poolName || "");
+    setTargetScore(resumeAvailable.targetScore || 5);
+    setFencers(resumeAvailable.fencers || []);
+    setMatches(resumeAvailable.matches || []);
+    setResumeAvailable(null);
+    setStage("pool");
+    setTab("sheet");
+  }
+  function handleDiscardResume() { clearState(); setResumeAvailable(null); }
+  function handleNewPool() {
+    clearState(); setStage("setup"); setFencers([]); setMatches([]); setPoolName(""); setNamesText("");
+  }
+
+  const findMatch = useCallback(
+    (idA, idB) => matches.find((m) => (m.aId === idA && m.bId === idB) || (m.aId === idB && m.bId === idA)),
+    [matches]
+  );
+  function setScore(matchId, side, value) {
+    if (value !== "" && !/^\d{0,2}$/.test(value)) return;
+    setMatches((prev) => prev.map((m) => (m.id === matchId ? { ...m, [side]: value } : m)));
+  }
+
+  const standings = useMemo(() => {
+    const stats = {};
+    fencers.forEach((f) => (stats[f.id] = { id: f.id, name: f.name, V: 0, M: 0, TS: 0, TR: 0 }));
+    matches.forEach((m) => {
+      const sA = m.scoreA === "" ? null : Number(m.scoreA);
+      const sB = m.scoreB === "" ? null : Number(m.scoreB);
+      if (sA === null || sB === null || sA === sB) return;
+      stats[m.aId].M += 1; stats[m.bId].M += 1;
+      stats[m.aId].TS += sA; stats[m.aId].TR += sB;
+      stats[m.bId].TS += sB; stats[m.bId].TR += sA;
+      if (sA > sB) stats[m.aId].V += 1; else stats[m.bId].V += 1;
+    });
+    const arr = Object.values(stats).map((s) => ({ ...s, Ind: s.TS - s.TR }));
+    arr.sort((a, b) => b.V - a.V || b.Ind - a.Ind || b.TS - a.TS);
+    return arr;
+  }, [fencers, matches]);
+
+  const completedCount = useMemo(
+    () => matches.filter((m) => m.scoreA !== "" && m.scoreB !== "" && Number(m.scoreA) !== Number(m.scoreB)).length,
+    [matches]
+  );
+
+  if (stage === "setup") {
+    return (
+      <SetupScreen
+        poolName={poolName} setPoolName={setPoolName}
+        targetScore={targetScore} setTargetScore={setTargetScore}
+        namesText={namesText} setNamesText={setNamesText}
+        previewCount={previewCount} previewBouts={previewBouts} previewRounds={previewRounds}
+        onGenerate={handleGenerate}
+        resumeAvailable={resumeAvailable} onResume={handleResume} onDiscardResume={handleDiscardResume}
+      />
+    );
+  }
+
+  return (
+    <div className="min-h-screen bg-stone-100 text-stone-900">
+      <div className="bg-slate-900 text-stone-100">
+        <div className="max-w-5xl mx-auto px-4 sm:px-6 py-4 flex items-center justify-between gap-4">
+          <button onClick={handleNewPool} className="flex items-center gap-1.5 text-stone-300 hover:text-white text-sm transition-colors">
+            <Icon.Back /> New poule
+          </button>
+          <div className="flex items-center gap-2 min-w-0">
+            <Icon.Swords className="text-amber-400 shrink-0" />
+            <h1 className="font-bold tracking-tight text-lg truncate">{poolName || "Poule"}</h1>
+          </div>
+          <div className="text-xs text-stone-400 w-20 text-right h-4">
+            {savedNote && <span className="flex items-center gap-1 justify-end text-emerald-400"><Icon.Save className="text-[8px]" /> {savedNote}</span>}
+          </div>
+        </div>
+        <div className="max-w-5xl mx-auto px-4 sm:px-6 pb-3 flex items-center gap-4 text-xs text-stone-400 font-mono-num">
+          <span>{fencers.length} FENCERS</span><span>·</span>
+          <span>TARGET {targetScore}</span><span>·</span>
+          <span>{completedCount}/{matches.length} BOUTS FENCED</span>
+        </div>
+      </div>
+
+      <div className="max-w-5xl mx-auto px-4 sm:px-6 pt-4">
+        <div className="flex gap-1 border-b border-stone-300">
+          <TabButton label="Score sheet" active={tab === "sheet"} onClick={() => setTab("sheet")} />
+          <TabButton label="Bout order" active={tab === "order"} onClick={() => setTab("order")} />
+          <TabButton label="Standings" active={tab === "standings"} onClick={() => setTab("standings")} />
+        </div>
+      </div>
+
+      <div className="max-w-5xl mx-auto px-4 sm:px-6 py-6">
+        {tab === "sheet" && <PouleSheet fencers={fencers} findMatch={findMatch} setScore={setScore} targetScore={targetScore} />}
+        {tab === "order" && <BoutOrder fencers={fencers} matches={matches} setScore={setScore} />}
+        {tab === "standings" && <Standings standings={standings} totalBouts={matches.length} />}
+      </div>
+    </div>
+  );
+}
+
+function TabButton({ label, active, onClick }) {
+  return (
+    <button onClick={onClick}
+      className={"px-3 sm:px-4 py-2.5 text-sm font-medium border-b-2 -mb-px transition-colors " +
+        (active ? "border-rose-600 text-slate-900" : "border-transparent text-stone-500 hover:text-stone-800")}>
+      {label}
+    </button>
+  );
+}
+
+function SetupScreen({ poolName, setPoolName, targetScore, setTargetScore, namesText, setNamesText,
+  previewCount, previewBouts, previewRounds, onGenerate, resumeAvailable, onResume, onDiscardResume }) {
+  const canGenerate = previewCount >= 3;
+  return (
+    <div className="min-h-screen bg-stone-100 flex items-start sm:items-center justify-center px-4 py-10">
+      <div className="w-full max-w-md">
+        <div className="flex items-center gap-2 mb-1">
+          <Icon.Swords className="text-rose-600" />
+          <h1 className="text-2xl font-bold tracking-tight text-slate-900">Poule Sheet</h1>
+        </div>
+        <p className="text-sm text-stone-500 mb-6">Set up a round-robin fencing pool and track results.</p>
+
+        {resumeAvailable && (
+          <div className="mb-6 rounded-md border border-amber-300 bg-amber-50 p-3 text-sm">
+            <p className="text-amber-900 font-medium">
+              Resume "{resumeAvailable.poolName || "Untitled poule"}" ({resumeAvailable.fencers.length} fencers)?
+            </p>
+            <div className="mt-2 flex gap-2">
+              <button onClick={onResume} className="px-3 py-1.5 rounded bg-amber-600 text-white text-xs font-semibold hover:bg-amber-700">Resume</button>
+              <button onClick={onDiscardResume} className="px-3 py-1.5 rounded border border-amber-300 text-amber-800 text-xs font-semibold hover:bg-amber-100">Discard</button>
+            </div>
+          </div>
+        )}
+
+        <div className="space-y-4 bg-white rounded-lg border border-stone-200 p-5 shadow-sm">
+          <div>
+            <label className="block text-xs font-semibold uppercase tracking-wide text-stone-500 mb-1">Poule name</label>
+            <input value={poolName} onChange={(e) => setPoolName(e.target.value)} placeholder="e.g. Men's Epee — Poule 3"
+              className="w-full rounded-md border border-stone-300 px-3 py-2 text-sm focus:outline-none focus:ring-2 focus:ring-rose-500 focus:border-rose-500" />
+          </div>
+          <div>
+            <label className="block text-xs font-semibold uppercase tracking-wide text-stone-500 mb-1">Bout target</label>
+            <div className="flex gap-2">
+              {[5, 10, 15].map((v) => (
+                <button key={v} onClick={() => setTargetScore(v)}
+                  className={"px-3 py-1.5 rounded-md text-sm font-mono-num border transition-colors " +
+                    (targetScore === v ? "bg-slate-900 text-white border-slate-900" : "border-stone-300 text-stone-600 hover:border-stone-400")}>
+                  {v}
+                </button>
+              ))}
+              <input type="number" min={1} value={[5, 10, 15].includes(targetScore) ? "" : targetScore}
+                onChange={(e) => setTargetScore(Number(e.target.value) || 1)} placeholder="Custom"
+                className="w-20 rounded-md border border-stone-300 px-2 py-1.5 text-sm font-mono-num focus:outline-none focus:ring-2 focus:ring-rose-500" />
+            </div>
+          </div>
+          <div>
+            <label className="block text-xs font-semibold uppercase tracking-wide text-stone-500 mb-1">Fencers — one name per line</label>
+            <textarea value={namesText} onChange={(e) => setNamesText(e.target.value)} rows={8}
+              placeholder={"Alice Martin\nBen Okafor\nChidi Nwosu\nDana Kowalski\nElin Svensson\nFatima Haidari"}
+              className="w-full rounded-md border border-stone-300 px-3 py-2 text-sm font-mono-num focus:outline-none focus:ring-2 focus:ring-rose-500 focus:border-rose-500" />
+            <div className="mt-1.5 flex items-center gap-1.5 text-xs text-stone-500">
+              <Icon.Info />
+              {previewCount === 0 && "Add at least 3 fencers."}
+              {previewCount === 1 && "Add at least 2 more fencers."}
+              {previewCount === 2 && "Add at least 1 more fencer."}
+              {previewCount >= 3 && <span>{previewCount} fencers · {previewBouts} bouts · {previewRounds} rounds</span>}
+            </div>
+          </div>
+          <button onClick={onGenerate} disabled={!canGenerate}
+            className={"w-full rounded-md py-2.5 text-sm font-semibold tracking-wide transition-colors " +
+              (canGenerate ? "bg-rose-600 text-white hover:bg-rose-700" : "bg-stone-200 text-stone-400 cursor-not-allowed")}>
+            Generate poule sheet
+          </button>
+        </div>
+      </div>
+    </div>
+  );
+}
+
+function PouleSheet({ fencers, findMatch, setScore, targetScore }) {
+  return (
+    <div>
+      <div className="mb-3 text-xs text-stone-500 flex items-center gap-1.5">
+        <Icon.Info />
+        Enter each fencer's touches scored against their opponent in the matching cell. First to {targetScore} wins the bout.
+      </div>
+      <div className="overflow-x-auto rounded-md border border-stone-300 bg-white">
+        <table className="border-collapse w-full text-sm">
+          <thead>
+            <tr>
+              <th className="sticky left-0 bg-stone-50 border border-stone-300 w-10"></th>
+              {fencers.map((f, i) => (
+                <th key={f.id} className="border border-stone-300 bg-stone-50 px-1 py-2 font-mono-num text-xs text-stone-600 min-w-[64px]">
+                  <div className="flex flex-col items-center gap-0.5">
+                    <span className="w-6 h-6 rounded-full bg-slate-900 text-white flex items-center justify-center text-[11px] font-semibold">{i + 1}</span>
+                    <span className="text-[10px] font-sans font-medium text-stone-700 truncate max-w-[60px]">{initials(f.name)}</span>
+                  </div>
+                </th>
+              ))}
+            </tr>
+          </thead>
+          <tbody>
+            {fencers.map((rowF, ri) => (
+              <tr key={rowF.id}>
+                <td className="border border-stone-300 bg-stone-50 px-2 py-1.5 font-mono-num text-xs text-stone-600 whitespace-nowrap sticky left-0">
+                  <div className="flex items-center gap-1.5">
+                    <span className="w-6 h-6 rounded-full bg-slate-900 text-white flex items-center justify-center text-[11px] font-semibold shrink-0">{ri + 1}</span>
+                    <span className="text-xs font-sans font-medium text-stone-800">{rowF.name}</span>
+                  </div>
+                </td>
+                {fencers.map((colF, ci) => {
+                  if (ri === ci) {
+                    return <td key={colF.id} className="border border-stone-300 h-14" style={{ background: "repeating-linear-gradient(135deg, #e7e5e4 0px, #e7e5e4 4px, #d6d3d1 4px, #d6d3d1 6px)" }} />;
+                  }
+                  const m = findMatch(rowF.id, colF.id);
+                  if (!m) return <td key={colF.id} className="border border-stone-300" />;
+                  const isA = m.aId === rowF.id;
+                  const myScore = isA ? m.scoreA : m.scoreB;
+                  const oppScore = isA ? m.scoreB : m.scoreA;
+                  const side = isA ? "scoreA" : "scoreB";
+                  const hasBoth = myScore !== "" && oppScore !== "" && myScore !== oppScore;
+                  const won = hasBoth && Number(myScore) > Number(oppScore);
+                  const lost = hasBoth && Number(myScore) < Number(oppScore);
+                  return (
+                    <td key={colF.id} className={"border border-stone-300 h-14 text-center transition-colors " + (won ? "bg-emerald-50" : lost ? "bg-rose-50" : "bg-white")}>
+                      <input value={myScore} onChange={(e) => setScore(m.id, side, e.target.value)} inputMode="numeric"
+                        className={"w-full h-full text-center font-mono-num text-base font-semibold bg-transparent focus:outline-none focus:bg-amber-50 " + (won ? "text-emerald-700" : lost ? "text-rose-700" : "text-stone-800")}
+                        placeholder="–" />
+                    </td>
+                  );
+                })}
+              </tr>
+            ))}
+          </tbody>
+        </table>
+      </div>
+    </div>
+  );
+}
+
+function BoutOrder({ fencers, matches, setScore }) {
+  const nameOf = (id) => fencers.find((f) => f.id === id)?.name || "?";
+  const byRound = useMemo(() => {
+    const groups = {};
+    matches.forEach((m) => { groups[m.round] = groups[m.round] || []; groups[m.round].push(m); });
+    return Object.entries(groups).sort((a, b) => Number(a[0]) - Number(b[0]));
+  }, [matches]);
+
+  return (
+    <div className="space-y-6">
+      {byRound.map(([round, list]) => (
+        <div key={round}>
+          <h3 className="text-xs font-semibold uppercase tracking-wide text-stone-500 mb-2">Round {round}</h3>
+          <div className="space-y-1.5">
+            {list.map((m) => {
+              const done = m.scoreA !== "" && m.scoreB !== "" && m.scoreA !== m.scoreB;
+              return (
+                <div key={m.id} className="flex items-center gap-3 bg-white border border-stone-200 rounded-md px-3 py-2">
+                  {done ? <Icon.Check className="text-emerald-600 shrink-0" /> : <span className="w-4 h-4 rounded-full border-2 border-stone-300 shrink-0" />}
+                  <span className="flex-1 text-sm text-stone-800 truncate">{nameOf(m.aId)}</span>
+                  <input value={m.scoreA} onChange={(e) => setScore(m.id, "scoreA", e.target.value)} inputMode="numeric"
+                    className="w-10 text-center rounded border border-stone-300 py-1 font-mono-num text-sm focus:outline-none focus:ring-2 focus:ring-rose-500" />
+                  <span className="text-stone-400 text-xs font-mono-num">vs</span>
+                  <input value={m.scoreB} onChange={(e) => setScore(m.id, "scoreB", e.target.value)} inputMode="numeric"
+                    className="w-10 text-center rounded border border-stone-300 py-1 font-mono-num text-sm focus:outline-none focus:ring-2 focus:ring-rose-500" />
+                  <span className="flex-1 text-sm text-stone-800 truncate text-right">{nameOf(m.bId)}</span>
+                </div>
+              );
+            })}
+          </div>
+        </div>
+      ))}
+    </div>
+  );
+}
+
+function Standings({ standings, totalBouts }) {
+  return (
+    <div className="overflow-x-auto rounded-md border border-stone-300 bg-white">
+      <table className="w-full text-sm border-collapse">
+        <thead>
+          <tr className="bg-stone-50 text-xs uppercase tracking-wide text-stone-500">
+            <th className="border-b border-stone-300 px-3 py-2 text-left">Rank</th>
+            <th className="border-b border-stone-300 px-3 py-2 text-left">Fencer</th>
+            <th className="border-b border-stone-300 px-2 py-2 font-mono-num">V/M</th>
+            <th className="border-b border-stone-300 px-2 py-2 font-mono-num">TS</th>
+            <th className="border-b border-stone-300 px-2 py-2 font-mono-num">TR</th>
+            <th className="border-b border-stone-300 px-2 py-2 font-mono-num">Ind</th>
+          </tr>
+        </thead>
+        <tbody>
+          {standings.map((s, i) => (
+            <tr key={s.id} className={i === 0 && s.M > 0 ? "bg-amber-50" : ""}>
+              <td className="border-b border-stone-200 px-3 py-2 font-mono-num text-stone-500">
+                {i === 0 && s.M > 0 ? <Icon.Trophy className="inline text-amber-500 -mt-0.5 mr-1 text-xs" /> : null}
+                {i + 1}
+              </td>
+              <td className="border-b border-stone-200 px-3 py-2 font-medium text-stone-800">{s.name}</td>
+              <td className="border-b border-stone-200 px-2 py-2 text-center font-mono-num">{s.V}/{s.M}</td>
+              <td className="border-b border-stone-200 px-2 py-2 text-center font-mono-num">{s.TS}</td>
+              <td className="border-b border-stone-200 px-2 py-2 text-center font-mono-num">{s.TR}</td>
+              <td className="border-b border-stone-200 px-2 py-2 text-center font-mono-num font-semibold">{s.Ind > 0 ? `+${s.Ind}` : s.Ind}</td>
+            </tr>
+          ))}
+        </tbody>
+      </table>
+      <div className="px-3 py-2 text-xs text-stone-400 border-t border-stone-200 font-mono-num">
+        RANKED BY VICTORIES, THEN INDICATOR (TS−TR), THEN TOUCHES SCORED · {totalBouts} BOUTS TOTAL
+      </div>
+    </div>
+  );
+}
+
+ReactDOM.createRoot(document.getElementById("root")).render(<App />);
+</script>
+</body>
+</html>
